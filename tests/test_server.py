@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from feed import Feed  # noqa: E402
-from server import LOOPBACK, OverlayServer, assert_loopback  # noqa: E402
+from server import LOOPBACK, OverlayServer, allowed_host, assert_loopback  # noqa: E402
 from tests.test_redact import FIXTURES  # noqa: E402
 
 
@@ -19,6 +19,42 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             assert_loopback("0.0.0.0")
         assert_loopback(LOOPBACK)
+
+    def test_allowed_host_requires_loopback_and_port(self) -> None:
+        self.assertTrue(allowed_host("127.0.0.1:8765", 8765))
+        self.assertTrue(allowed_host("localhost:8765", 8765))
+        self.assertTrue(allowed_host("LOCALHOST:8765", 8765))
+        self.assertFalse(allowed_host("127.0.0.1", 8765))
+        self.assertFalse(allowed_host("localhost", 8765))
+        self.assertFalse(allowed_host("127.0.0.1:8766", 8765))
+        self.assertFalse(allowed_host("evil.example:8765", 8765))
+        self.assertFalse(allowed_host("0.0.0.0:8765", 8765))
+        self.assertFalse(allowed_host("[::1]:8765", 8765))
+        self.assertFalse(allowed_host("", 8765))
+        self.assertFalse(allowed_host(None, 8765))
+
+    def test_rejects_non_local_host_header(self) -> None:
+        feed = Feed()
+        server = OverlayServer(feed)
+        server.port = 0
+        try:
+            server.start()
+            port = server.port
+            for path in ("/", "/snapshot", "/events"):
+                status, _body = _request(port, path, host="evil.example:80")
+                self.assertEqual(status, 400, path)
+            status, _body = _request(port, "/snapshot", host="127.0.0.1")
+            self.assertEqual(status, 400)
+            status, _body = _request(port, "/snapshot", host=f"127.0.0.1:{port + 1}")
+            self.assertEqual(status, 400)
+            status, body = _request(port, "/snapshot", host=f"127.0.0.1:{port}")
+            self.assertEqual(status, 200)
+            self.assertIn('"mode"', body)
+            status, body = _request(port, "/snapshot", host=f"localhost:{port}")
+            self.assertEqual(status, 200)
+            self.assertIn('"mode"', body)
+        finally:
+            server.stop()
 
     def test_live_page_and_sse_exclude_fixtures(self) -> None:
         feed = Feed()
@@ -46,10 +82,14 @@ class ServerTests(unittest.TestCase):
             server.stop()
 
 
-def _get(port: int, path: str) -> str:
+def _request(port: int, path: str, host: str | None = None) -> tuple[int, str]:
+    if host is None:
+        host = f"127.0.0.1:{port}"
     sock = socket.create_connection((LOOPBACK, port), timeout=3)
     try:
-        sock.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        sock.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode()
+        )
         chunks = []
         while True:
             data = sock.recv(65536)
@@ -60,17 +100,24 @@ def _get(port: int, path: str) -> str:
         sock.close()
     raw = b"".join(chunks)
     head, _, body = raw.partition(b"\r\n\r\n")
-    self_status = head.split(b"\r\n", 1)[0]
-    if b" 200 " not in self_status:
-        raise AssertionError(self_status.decode("ascii", "replace"))
-    return body.decode("utf-8", "replace")
+    status_line = head.split(b"\r\n", 1)[0].decode("ascii", "replace")
+    parts = status_line.split(" ", 2)
+    status = int(parts[1]) if len(parts) >= 2 else 0
+    return status, body.decode("utf-8", "replace")
+
+
+def _get(port: int, path: str) -> str:
+    status, body = _request(port, path)
+    if status != 200:
+        raise AssertionError(f"HTTP {status}")
+    return body
 
 
 def _read_sse(port: int) -> str:
     sock = socket.create_connection((LOOPBACK, port), timeout=3)
     sock.settimeout(2)
     try:
-        sock.sendall(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        sock.sendall(f"GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode())
         chunks = []
         while True:
             try:

@@ -66,7 +66,7 @@ The port is the `port` setting on that same settings page (default `8765`). Chan
 
 ## Disclosures
 
-- Stageglass starts a long-running background HTTP server. It binds **127.0.0.1 only**. There is no setting to bind `0.0.0.0` or any other address.
+- Stageglass starts a long-running background HTTP server. It binds **127.0.0.1 only**. There is no setting to bind `0.0.0.0` or any other address. The port is fixed when the session starts (default `8765`). The server rejects any request with a 400 unless the `Host` header is exactly `127.0.0.1:<port>` or `localhost:<port>`.
 - To build the overlay it reads, in process, the current user message, the tool name, the tool arguments, and the approval command and description. Tool results and the rest of the conversation history are not stored and are not shown.
 - It does not send anything off the machine. No telemetry, no third-party API, no paid service.
 - It does not read `.env`, `auth.json`, or any other credential file, and it does not ask Hermes for a provider key.

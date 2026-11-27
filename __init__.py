@@ -84,6 +84,7 @@ def _on_post_approval(**kwargs):
 
 def _on_session_start(**kwargs):
     _ensure_server()
+    FEED.emit_status()
     return None
 
 
@@ -99,6 +100,7 @@ def _on_onair(raw_args: str = "", **kwargs) -> str:
         return f"Usage: /onair on|off|hold\nOverlay: {FEED.url}"
     FEED.set_user_mode(mode)
     _ensure_server()
+    FEED.emit_status()
     shown = FEED.public_view()
     label = {"on": "ON AIR", "hold": "HOLD", "off": "OFF"}.get(shown["mode"], "HOLD")
     return f"Stageglass is {label}. Overlay: {shown['url']}"

@@ -194,13 +194,15 @@ class Feed:
             self._host = host
 
     def set_url(self, url: str) -> None:
+        """Store the overlay URL without committing or emitting a status event."""
         if not URL_RE.match(url or ""):
             return
-
-        def apply() -> None:
+        with self._lock:
             self.url = url
 
-        self._commit(apply)
+    def emit_status(self) -> None:
+        """Publish the desktop chip payload. Call this from a session hook or /onair."""
+        _emit_status(self.public_view())
 
     def set_user_mode(self, mode: str) -> None:
         if mode not in {"on", "off", "hold"}:

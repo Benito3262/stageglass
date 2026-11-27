@@ -31,6 +31,14 @@ def assert_loopback(host: str) -> None:
         raise RuntimeError("Stageglass only binds the loopback address")
 
 
+def allowed_host(host: str | None, port: int) -> bool:
+    """True only for 127.0.0.1:<port> or localhost:<port>."""
+    if not isinstance(host, str) or not isinstance(port, int):
+        return False
+    value = host.strip().lower()
+    return value in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+
 def render_json(view: dict) -> str:
     safe = present(view)
     return json.dumps(safe, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
@@ -199,6 +207,8 @@ def _make_handler(feed):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:  # noqa: N802
+            if self._reject_bad_host():
+                return
             path = urlsplit(self.path).path
             if path in {"/", "/index.html"}:
                 self._send(200, "text/html; charset=utf-8", render_html(feed.public_view()).encode("utf-8"))
@@ -222,7 +232,16 @@ def _make_handler(feed):
             self._send(404, "text/plain; charset=utf-8", b"Not found\n")
 
         def do_POST(self) -> None:  # noqa: N802
+            if self._reject_bad_host():
+                return
             self._send(405, "text/plain; charset=utf-8", b"Method not allowed\n")
+
+        def _reject_bad_host(self) -> bool:
+            port = int(self.server.server_address[1])
+            if allowed_host(self.headers.get("Host"), port):
+                return False
+            self._send(400, "text/plain; charset=utf-8", b"Bad Host header\n")
+            return True
 
         def _events(self) -> None:
             self.send_response(200)

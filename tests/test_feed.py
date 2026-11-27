@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import feed as feed_mod  # noqa: E402
 from feed import Feed, parse_onair, present, status_event  # noqa: E402
 from server import render_html, render_sse  # noqa: E402
 from tests.test_redact import FIXTURES, SEED  # noqa: E402
@@ -126,6 +127,21 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(view["mode"], "hold")
         self.assertNotIn("abandon ability", _rendered(view))
 
+    def test_set_url_does_not_emit(self) -> None:
+        calls = []
+        original = feed_mod._emit_status
+        feed_mod._emit_status = lambda view: calls.append(view)
+        try:
+            feed = Feed()
+            feed.set_url("http://127.0.0.1:9000/")
+            self.assertEqual(feed.url, "http://127.0.0.1:9000/")
+            self.assertEqual(calls, [])
+            feed.emit_status()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["url"], "http://127.0.0.1:9000/")
+        finally:
+            feed_mod._emit_status = original
+
 
 class RegisterTests(unittest.TestCase):
     def test_register_matches_manifest_and_does_not_bind(self) -> None:
@@ -157,37 +173,53 @@ class RegisterTests(unittest.TestCase):
                 self.commands.append((name, handler, args_hint))
 
         ctx = Ctx()
-        module.register(ctx)
-        names = [name for name, _callback in ctx.hooks]
-        self.assertEqual(
-            names,
-            [
-                "pre_llm_call",
-                "pre_tool_call",
-                "post_tool_call",
-                "pre_approval_request",
-                "post_approval_response",
-                "on_session_start",
-                "on_session_end",
-            ],
-        )
-        for _name, callback in ctx.hooks:
-            self.assertTrue(any(
-                param.kind is inspect.Parameter.VAR_KEYWORD
-                for param in inspect.signature(callback).parameters.values()
-            ))
-        self.assertEqual(ctx.commands[0][0], "onair")
-        self.assertEqual(started, [])
+        plugin_feed = inspect.getmodule(type(module.FEED))
+        assert plugin_feed is not None
+        emits = []
+        original_emit = plugin_feed._emit_status
+        plugin_feed._emit_status = lambda view: emits.append(view)
+        try:
+            module.register(ctx)
+            self.assertEqual(emits, [])
+            names = [name for name, _callback in ctx.hooks]
+            self.assertEqual(
+                names,
+                [
+                    "pre_llm_call",
+                    "pre_tool_call",
+                    "post_tool_call",
+                    "pre_approval_request",
+                    "post_approval_response",
+                    "on_session_start",
+                    "on_session_end",
+                ],
+            )
+            for _name, callback in ctx.hooks:
+                self.assertTrue(any(
+                    param.kind is inspect.Parameter.VAR_KEYWORD
+                    for param in inspect.signature(callback).parameters.values()
+                ))
+            self.assertEqual(ctx.commands[0][0], "onair")
+            self.assertEqual(started, [])
 
-        pre_llm = ctx.hooks[0][1]
-        self.assertIsNone(pre_llm(user_message=f"please use {FIXTURES[0]}"))
-        module.FEED.set_user_mode("on")
-        blob = _rendered(module.FEED.public_view())
-        self.assertNotIn(FIXTURES[0], blob)
-        self.assertIn("[REDACTED]", blob)
-        reply = ctx.commands[0][1]("hold")
-        self.assertIn("HOLD", reply)
-        self.assertNotIn(FIXTURES[0], reply)
+            pre_llm = ctx.hooks[0][1]
+            self.assertIsNone(pre_llm(user_message=f"please use {FIXTURES[0]}"))
+            module.FEED.set_user_mode("on")
+            blob = _rendered(module.FEED.public_view())
+            self.assertNotIn(FIXTURES[0], blob)
+            self.assertIn("[REDACTED]", blob)
+            emits.clear()
+            reply = ctx.commands[0][1]("hold")
+            self.assertIn("HOLD", reply)
+            self.assertNotIn(FIXTURES[0], reply)
+            self.assertTrue(emits)
+
+            emits.clear()
+            start = dict(ctx.hooks)["on_session_start"]
+            start()
+            self.assertTrue(emits)
+        finally:
+            plugin_feed._emit_status = original_emit
 
 
 if __name__ == "__main__":
